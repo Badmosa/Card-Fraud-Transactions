@@ -1,22 +1,10 @@
-import os
-os.environ["HADOOP_HOME"] = r"C:\hadoop"
-os.environ["PATH"] += r";C:\hadoop\bin"
-os.environ["SPARK_LOCAL_HOSTNAME"] = "localhost"
+from pyspark.sql import functions as F
 
-from pyspark.sql import SparkSession, functions as F
+from common import OUTPUT, get_spark, report
 
-spark = (
-    SparkSession.builder
-    .appName("card-check")
-    .master("local[4]")
-    .config("spark.driver.host", "127.0.0.1")
-    .config("spark.driver.bindAddress", "127.0.0.1")
-    .config("spark.driver.memory", "4g")
-    .config("spark.sql.shuffle.partitions", "16")
-    .getOrCreate()
-)
+spark = get_spark("card-check")
 
-df = spark.read.parquet("output/clean_txns").select("cc_num", "txn_time", "amt", "is_fraud", "split")
+df = spark.read.parquet(str(OUTPUT / "clean_txns")).select("cc_num", "txn_time", "amt", "is_fraud", "split")
 
 cards = (
     df.groupBy("cc_num")
@@ -40,8 +28,8 @@ bucket = (
     .otherwise("5) 100% fraud")
 )
 
-print("\n=== CARDS BY SHARE OF THEIR TRANSACTIONS THAT ARE FRAUD ===")
-(
+report(
+    "CARDS BY SHARE OF THEIR TRANSACTIONS THAT ARE FRAUD", "cards_by_fraud_share",
     cards.withColumn("bucket", bucket)
     .groupBy("bucket")
     .agg(
@@ -50,14 +38,12 @@ print("\n=== CARDS BY SHARE OF THEIR TRANSACTIONS THAT ARE FRAUD ===")
         F.sum("fraud_txns").alias("fraud_txns"),
         F.percentile_approx("txns", 0.5).alias("median_txns_per_card"),
     )
-    .orderBy("bucket")
-    .show(truncate=False)
+    .orderBy("bucket"),
 )
 
 only_fraud = cards.filter(F.col("fraud_share") == 1)
 total_fraud = cards.agg(F.sum("fraud_txns")).first()[0]
 
-print("=== THE 100%-FRAUD CARDS ===")
 stats = only_fraud.agg(
     F.count("*").alias("cards"),
     F.sum("txns").alias("txns"),
@@ -66,14 +52,13 @@ stats = only_fraud.agg(
     F.max("txns").alias("max_txns"),
     F.min("active_days").alias("min_active_days"),
     F.max("active_days").alias("max_active_days"),
-    F.min("first_txn").alias("earliest_txn"),
-    F.max("last_txn").alias("latest_txn"),
+    F.min("first_txn").cast("string").alias("earliest_txn"),
+    F.max("last_txn").cast("string").alias("latest_txn"),
+    F.round(F.sum("fraud_txns") / total_fraud * 100, 1).alias("share_of_all_fraud_pct"),
 )
-stats.show(truncate=False)
-fraud_on_them = only_fraud.agg(F.sum("fraud_txns")).first()[0] or 0
-print(f"Share of ALL fraud transactions that sit on these cards: {fraud_on_them / total_fraud:.1%}\n")
+report("THE 100%-FRAUD CARDS", "burst_cards", stats)
 
-print("=== FIVE EXAMPLES ===")
+print("\n=== FIVE EXAMPLES ===")
 only_fraud.orderBy(F.desc("txns")).select(
     "cc_num", "txns", "active_days", "first_txn", "last_txn", "avg_amt", "splits"
 ).show(5, truncate=False)

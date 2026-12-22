@@ -1,24 +1,12 @@
-import os
-os.environ["HADOOP_HOME"] = r"C:\hadoop"
-os.environ["PATH"] += r";C:\hadoop\bin"
-os.environ["SPARK_LOCAL_HOSTNAME"] = "localhost"
-
-from pyspark.sql import SparkSession, functions as F
+from pyspark.sql import functions as F
 from pyspark.sql.types import (
     StructType, StructField, IntegerType, LongType, DoubleType,
     StringType, TimestampType, DateType,
 )
 
-spark = (
-    SparkSession.builder
-    .appName("card-fraud-clean")
-    .master("local[*]")
-    .config("spark.driver.host", "127.0.0.1")
-    .config("spark.driver.bindAddress", "127.0.0.1")
-    .config("spark.driver.memory", "4g")
-    .config("spark.sql.shuffle.partitions", "16")
-    .getOrCreate()
-)
+from common import DATA, OUTPUT, get_spark, haversine_km, report, report_rows
+
+spark = get_spark("card-fraud-clean")
 
 # Explicit schema: faster than inferSchema (no second pass) and no surprises
 schema = StructType([
@@ -55,7 +43,7 @@ def read(path, split):
     )
 
 
-raw = read("data/fraudTrain.csv", "train").unionByName(read("data/fraudTest.csv", "test"))
+raw = read(str(DATA / "fraudTrain.csv"), "train").unionByName(read(str(DATA / "fraudTest.csv"), "test"))
 
 # 1. Tidy columns
 df = (
@@ -78,25 +66,16 @@ total = df.count()
 row = df.agg(*fails).collect()[0]
 dup_rows = total - df.dropDuplicates(["trans_num"]).count()
 
-print(f"\nTotal rows: {total:,}\n")
-for name in rules:
-    print(f"{name:28s} fails: {row[name]:>8,}")
-print(f"{'duplicate trans_num':28s} fails: {dup_rows:>8,}\n")
+print(f"\nTotal rows: {total:,}")
+report_rows("ROWS FAILING EACH RULE", "clean_rules", ["rule", "rows_failing"],
+            [(name, row[name]) for name in rules] + [("duplicate trans_num", dup_rows)])
 
 # 3. Remove failing rows and duplicates
 clean = df.dropDuplicates(["trans_num"])
 for cond in rules.values():
     clean = clean.filter(F.coalesce(cond, F.lit(False)))
 
-
 # 4. Features
-def haversine_km(lat1, lon1, lat2, lon2):
-    dlat = F.radians(lat2 - lat1)
-    dlon = F.radians(lon2 - lon1)
-    a = F.sin(dlat / 2) ** 2 + F.cos(F.radians(lat1)) * F.cos(F.radians(lat2)) * F.sin(dlon / 2) ** 2
-    return 2 * 6371 * F.asin(F.sqrt(F.least(F.lit(1.0), a)))
-
-
 clean = (
     clean
     .withColumn("txn_date", F.to_date("txn_time"))
@@ -110,20 +89,19 @@ clean = (
 )
 
 # 5. Save (partitioned by split so that I can either read train or test alone)
-clean.write.mode("overwrite").partitionBy("split").parquet("output/clean_txns")
+clean.write.mode("overwrite").partitionBy("split").parquet(str(OUTPUT / "clean_txns"))
 
 # 6. Quick summary
-kept = spark.read.parquet("output/clean_txns")
-print("Rows kept, fraud rate and time range by split:")
-kept.groupBy("split").agg(
+kept = spark.read.parquet(str(OUTPUT / "clean_txns"))
+report("ROWS KEPT, FRAUD RATE AND TIME RANGE BY SPLIT", "clean_splits", kept.groupBy("split").agg(
     F.count("*").alias("rows"),
     F.sum("is_fraud").alias("fraud_rows"),
     F.round(F.avg("is_fraud") * 100, 3).alias("fraud_pct"),
-    F.min("txn_time").alias("first_txn"),
-    F.max("txn_time").alias("last_txn"),
-).show(truncate=False)
+    F.min("txn_time").cast("string").alias("first_txn"),
+    F.max("txn_time").cast("string").alias("last_txn"),
+).orderBy(F.desc("split")))
 
-print("New features:")
-kept.select("amt", "age", "distance_km").summary("min", "25%", "50%", "75%", "max").show()
+report("NEW FEATURES", "clean_features",
+       kept.select("amt", "age", "distance_km").summary("min", "25%", "50%", "75%", "max"))
 
 spark.stop()
