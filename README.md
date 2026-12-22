@@ -1,4 +1,4 @@
-# Card Fraud Analysis with PySpark
+# Credit Card Transactions Fraud Detection
 
 ![Credit card fraud detection sketch](image/Credit%20Card%20Fraud%20Detection%20Sketch.png)
 
