@@ -1,5 +1,7 @@
 # Card Fraud Analysis with PySpark
 
+![Credit card fraud detection sketch](image/Credit%20Card%20Fraud%20Detection%20Sketch.png)
+
 Fraud flagging, customer segmentation and card activity analysis on 1.85 million credit card transactions, built with PySpark in local mode.
 
 The data is the simulated Sparkov credit card dataset from Kaggle (`kartik2112/fraud-detection`). It is synthetic, so the findings describe how this dataset behaves, not how real card fraud behaves. The limitations section at the end covers this in detail.
@@ -74,7 +76,7 @@ card-fraud-transactions/
 │   ├── card_check.py        # burst card investigation
 │   ├── segmentation.py      # k-means customer segments
 │   ├── fraud_activity.py    # cohorts, active cards, spend, fraud by month
-│   └── charts.py            # draws every image in image/ and charts/
+│   └── charts.py            # draws the table images and charts
 ├── image/                   # table images of each script's output
 ├── charts/                  # charts
 ├── data/                    # not in Git
@@ -96,7 +98,7 @@ python src/fraud_activity.py
 python src/charts.py
 ```
 
-Each script prints its tables and saves them to `output/results/`. `charts.py` draws every image from those files.
+Each script prints its tables and saves them to `output/results/`. `charts.py` draws all the table images and charts from those files.
 
 ---
 
@@ -181,7 +183,7 @@ Terms: *precision* is the share of flagged transactions that are fraud. *Recall*
 
 ![Chart: rule performance](charts/chart_rule_performance.png)
 
-*The two rules to look at on test:*
+*The three rules to look at on test:*
 
 - *R1 and R2 (amount of $250 or more, at night): 30.1% precision, 62.6% recall, flagging only 0.80% of transactions. It has the best balance of precision and recall (F1) on both train and test. It catches about 6 in 10 fraud cases, but 83% of the money lost to fraud, because the cases it misses are mostly small.*
 - *Night alone (R2) catches 84.2% of fraud but has 1.4% precision and flags 23.4% of all transactions, which is far too noisy to use.*
