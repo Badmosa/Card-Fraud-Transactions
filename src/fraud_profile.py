@@ -1,38 +1,25 @@
-import os
-os.environ["HADOOP_HOME"] = r"C:\hadoop"
-os.environ["PATH"] += r";C:\hadoop\bin"
-os.environ["SPARK_LOCAL_HOSTNAME"] = "localhost"
-
-from pyspark.sql import SparkSession, functions as F
+from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
-spark = (
-    SparkSession.builder
-    .appName("card-fraud-profile")
-    .master("local[4]")
-    .config("spark.driver.host", "127.0.0.1")
-    .config("spark.driver.bindAddress", "127.0.0.1")
-    .config("spark.driver.memory", "4g")
-    .config("spark.sql.shuffle.partitions", "16")
-    .getOrCreate()
-)
+from common import OUTPUT, get_spark, haversine_km, report
 
-df = spark.read.parquet("output/clean_txns").select(
+spark = get_spark("card-fraud-profile")
+
+df = spark.read.parquet(str(OUTPUT / "clean_txns")).select(
     "trans_num", "cc_num", "txn_time", "unix_time", "amt", "category", "merchant",
     "merch_lat", "merch_long", "is_fraud", "split", "txn_hour", "is_night", "age", "distance_km",
 )
 
-
-def haversine_km(lat1, lon1, lat2, lon2):
-    dlat = F.radians(lat2 - lat1)
-    dlon = F.radians(lon2 - lon1)
-    a = F.sin(dlat / 2) ** 2 + F.cos(F.radians(lat1)) * F.cos(F.radians(lat2)) * F.sin(dlon / 2) ** 2
-    return 2 * 6371 * F.asin(F.sqrt(F.least(F.lit(1.0), a)))
-
-
 # Windows are per card and only look at PRIOR transactions (never the current one or the future),
 # so features for a test row use history from train, as a live system would.
-w_card = Window.partitionBy("cc_num").orderBy("txn_time", "trans_num")
+#
+# Everything here runs on unix_time. txn_time is the same clock moved forward about seven years, and
+# because leap days do not line up, 2019-02-28 holds two original days mixed together. Ordering by
+# txn_time while measuring gaps in unix_time gave negative gaps. txn_time is only used for calendar
+# features (hour, weekday, month).
+MAX_SPEED_KMH = 1000    # about airliner speed; gaps of a few seconds otherwise give absurd values
+
+w_card = Window.partitionBy("cc_num").orderBy("unix_time", "trans_num")
 w_prior = w_card.rowsBetween(Window.unboundedPreceding, -1)
 w_1h = Window.partitionBy("cc_num").orderBy("unix_time").rangeBetween(-3600, -1)
 w_24h = Window.partitionBy("cc_num").orderBy("unix_time").rangeBetween(-86400, -1)
@@ -49,7 +36,10 @@ feat = (
                haversine_km(F.col("prev_merch_lat"), F.col("prev_merch_long"),
                             F.col("merch_lat"), F.col("merch_long"))),
     )
+    # null when there is no previous transaction or it was in the same second
     .withColumn("speed_kmh", F.try_divide(F.col("travel_km"), F.col("secs_since_prev") / 3600))
+    .withColumn("speed_kmh", F.when(F.col("speed_kmh").isNotNull(),
+                                    F.least(F.col("speed_kmh"), F.lit(float(MAX_SPEED_KMH)))))
     .withColumn("txn_count_1h", F.count("*").over(w_1h))
     .withColumn("txn_count_24h", F.count("*").over(w_24h))
     .withColumn("amt_sum_24h", F.coalesce(F.sum("amt").over(w_24h), F.lit(0.0)))
@@ -60,10 +50,14 @@ feat = (
     .drop("prev_merch_lat", "prev_merch_long")
 )
 
-feat.write.mode("overwrite").partitionBy("split").parquet("output/txn_features")
+feat.write.mode("overwrite").partitionBy("split").parquet(str(OUTPUT / "txn_features"))
+
+negative_gaps = spark.read.parquet(str(OUTPUT / "txn_features")).filter(F.col("secs_since_prev") < 0).count()
+if negative_gaps:
+    raise ValueError(f"{negative_gaps} rows have a negative secs_since_prev: ordering and gaps use different clocks")
 
 # ---------- Profile on TRAIN only ----------
-f = spark.read.parquet("output/txn_features")
+f = spark.read.parquet(str(OUTPUT / "txn_features"))
 train = f.filter(F.col("split") == "train")
 
 
@@ -86,25 +80,20 @@ band = (
     .otherwise("7) 1000 and over")
 )
 
-print("\n=== FRAUD RATE BY CATEGORY (train) ===")
-fraud_rate_by(train, "category").show(20, truncate=False)
+report("FRAUD RATE BY CATEGORY (train)", "profile_category", fraud_rate_by(train, "category"))
+report("FRAUD RATE BY HOUR (train)", "profile_hour", fraud_rate_by(train, "txn_hour", by_rate=False))
+report("FRAUD RATE BY AMOUNT BAND (train)", "profile_amount",
+       fraud_rate_by(train.withColumn("amt_band", band), "amt_band", by_rate=False))
 
-print("=== FRAUD RATE BY HOUR (train, highest first) ===")
-fraud_rate_by(train, "txn_hour").show(24)
-
-print("=== FRAUD RATE BY AMOUNT BAND (train) ===")
-fraud_rate_by(train.withColumn("amt_band", band), "amt_band", by_rate=False).show(truncate=False)
-
-print("=== MEDIAN OF EACH FEATURE: FRAUD (1) vs NORMAL (0), cards with 10+ transactions (train) ===")
 cols = ["amt", "secs_since_prev", "txn_count_1h", "txn_count_24h", "amt_sum_24h",
         "amt_ratio", "amt_zscore", "speed_kmh", "distance_km", "age"]
-(
+report(
+    "MEDIAN OF EACH FEATURE: FRAUD (1) vs NORMAL (0), from each card's 10th transaction on (train)",
+    "profile_medians",
     train.filter(F.col("card_txn_number") >= 10)
     .groupBy("is_fraud")
-    .agg(F.count("*").alias("txns"),
-         *[F.round(F.percentile_approx(c, 0.5), 2).alias(f"median_{c}") for c in cols])
-    .orderBy("is_fraud")
-    .show(truncate=False, vertical=True)
+    .agg(F.count("*").alias("txns"), *[F.round(F.percentile_approx(c, 0.5), 2).alias(c) for c in cols])
+    .orderBy("is_fraud"),
 )
 
 spark.stop()
