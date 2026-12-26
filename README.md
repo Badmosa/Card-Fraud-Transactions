@@ -4,7 +4,7 @@
 
 Fraud flagging, customer segmentation and card activity analysis on 1.85 million credit card transactions, built with PySpark in local mode.
 
-The data is the simulated Sparkov credit card dataset from Kaggle (`kartik2112/fraud-detection`). It is synthetic, so the findings describe how this dataset behaves, not how real card fraud behaves. The limitations section at the end covers this in detail.
+The data is the simulated Sparkov credit card dataset from Kaggle (`kartik2112/fraud-detection`). It is synthetic, so the findings describe how this dataset behaves, not how real card fraud behaves.
 
 ## What this project does
 
@@ -268,14 +268,3 @@ I planned a cohort retention analysis, but the data does not allow it. All 908 r
 4. **91 cards are 100% fraud.** They have 904 transactions over 1 to 2 days each and make up 9.4% of all fraud. `active_days <= 2` finds them without the label, but only in hindsight.
 5. **Regular customers fall into 6 loose, overlapping groups**, which differ mostly in age, town size and spending habits.
 6. **There is no retention story in this data.** Every card is present from the first month to the last.
-
----
-
-## Limitations
-
-- **The data is simulated.** Patterns such as the sharp jump at 22:00 and the almost fraud-free $50 to $100 band come from the simulator. The rules would need new thresholds on real card data.
-- **The rules were chosen by looking at train.** Test is a later period, but it comes from the same simulator and mostly the same cards, so real performance would probably be lower.
-- **Precision depends on the fraud rate.** It fell between train and test, when the fraud rate also fell, and would change again on data with a different rate.
-- **Burst cards are defined in hindsight.** They can be described after the fact, not flagged on their first transaction.
-- **The segments are loose groups.** They depend on the features chosen and use all 24 months, including fraudulent transactions.
-- **There is no trained model.** The rules are a baseline. Logistic regression or gradient-boosted trees would be the natural next comparison.
